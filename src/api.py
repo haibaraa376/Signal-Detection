@@ -15,7 +15,7 @@ from src.llm import invoke_model, model_name
 from src.preview import iq_preview
 from src.records import get_record, recent, record
 from src.schemas import DataReference, LogRecord, TaskInput, TaskKind, TaskState, ToolInput
-from src.tools import FFT_SIZES, TOOLS, run_tool, validate_tool_files
+from src.tools import FFT_SIZES, TOOLS, run_tool
 
 router = APIRouter(prefix="/api")
 SOURCE = Literal["已有测试数据", "文件导入", "运行时生成"]
@@ -102,8 +102,9 @@ def upload_files(files: Annotated[list[UploadFile], File()],
         name = Path((file.filename or "").replace(chr(92), "/")).name
         if Path(name).suffix.lower() not in allowed or ":" in name or len(name) > 180:
             raise HTTPException(422, "存在不支持的文件名或文件格式。")
-        if not file.size or file.size > MAX_UPLOAD_BYTES:
-            raise HTTPException(422, "上传文件必须非空且不超过 200 MB。")
+        empty_labels = purpose == "tool" and Path(name).suffix.lower() == ".txt"
+        if file.size is None or (not file.size and not empty_labels) or file.size > MAX_UPLOAD_BYTES:
+            raise HTTPException(422, "上传文件须不超过 200 MB，只有工具的 TXT 标签允许为空。")
         items.append((name, file.file))
     upload_id = new_task_id("T" if purpose == "task" else "D")
     batch = {"id": upload_id, "purpose": purpose, "samples": [], "files": []}
@@ -222,7 +223,7 @@ def tool_catalog():
 
 @router.post("/tools/run", status_code=201)
 def execute_tool(body: ToolSubmission):
-    """校验文件引用后通过现有统一工具接口运行。"""
+    """登记工具请求，由统一接口校验并持久化成功或失败记录。"""
     tool = TOOLS.get(body.tool_name)
     if tool is None:
         raise HTTPException(404, "工具未注册。")
@@ -233,10 +234,6 @@ def execute_tool(body: ToolSubmission):
         run_id = batch["id"]
         uploads = batch["files"]
     request = ToolInput(task_id=run_id, tool_name=body.tool_name, parameters=body.parameters)
-    try:
-        validate_tool_files(request, tool.parameters.model_fields, uploads)
-    except (ValueError, OSError) as exc:
-        raise HTTPException(422, str(exc)) from exc
     if not record("tool", run_id, {"status": "执行中", "request": request.model_dump()}, create=True):
         raise HTTPException(409, "同一批附件已运行工具，请重新上传。")
     output = run_tool(request, uploaded_files=uploads)

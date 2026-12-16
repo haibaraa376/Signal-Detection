@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 from scipy import fft
 
-from src.data import project_path
+from src.data import project_path, sample_context
 
 MODEL_FFT_SIZE = 512
 MODEL_IMAGE_SIZE = 512
@@ -69,7 +69,13 @@ def stft_preview(samples, fft_size, rate):
 def analyze_iq(parameters, _output_dir):
     """分析类型控制可视化，统计始终基于完整 IQ 记录。"""
     samples = load_iq(project_path(parameters.iq_file))
+    _, known_rate, _ = sample_context(parameters.iq_file)
     rate = parameters.sample_rate_hz
+    if rate and known_rate and not np.isclose(rate, known_rate, rtol=1e-9, atol=0):
+        raise ValueError(f"输入采样率与样本元数据不符（{known_rate:g} Hz）。")
+    rate = known_rate or rate
+    if rate is None:
+        raise ValueError("该 IQ 文件缺少可信采样率，请手动填写。")
     mode = parameters.analysis
     with np.errstate(over="ignore"):
         power = np.square(np.abs(samples.astype(np.complex128, copy=False)))

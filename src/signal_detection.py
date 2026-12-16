@@ -5,7 +5,7 @@ from time import perf_counter
 
 import numpy as np
 
-from src.data import DATA, artifact, find_artifact, project_path
+from src.data import DATA, artifact, project_path, sample_context
 from src.signal_processing import MODEL_IMAGE_SIZE, load_iq, model_spectrogram, write_png
 
 WEIGHT_NAME = "yolo11n_wideband_v1.0.0.pt"
@@ -37,20 +37,6 @@ def _weight_path(weights):
     return weight
 
 
-def _source_context(reference):
-    """仅从发布清单取得已有工具输出的坐标映射和采样率。"""
-    published = find_artifact(reference)
-    if published is None:
-        return None, None, None
-    _, file, output = published
-    result = output.result or {}
-    if output.request.tool_name == "TorchSig":
-        rate = result["parameters"]["sample_rate_hz"]
-    else:
-        rate = result.get("sample_rate_hz")
-    return file.sample_id, rate, result.get("spectrogram")
-
-
 def _coordinates(box, rate, mapping):
     """转换模型输入图坐标，频率仅表示相对基带，框边界为估算值。"""
     if not rate or not mapping:
@@ -70,20 +56,22 @@ def detect_signals(parameters, output_dir):
 
     weight = _weight_path(parameters.weights)
     source = project_path(parameters.input_file)
-    sample_id, known_rate, mapping = _source_context(parameters.input_file)
-    sample_id = sample_id or source.stem
+    sample, known_rate, mapping = sample_context(parameters.input_file)
+    sample_id = sample.name if sample else source.stem
     rate = parameters.sample_rate_hz
+    if rate and known_rate and not np.isclose(rate, known_rate, rtol=1e-9, atol=0):
+        raise ValueError(f"输入采样率与样本元数据不符（{known_rate:g} Hz）。")
     is_iq = source.suffix.lower() == ".npy"
     if is_iq:
-        if rate and known_rate and not np.isclose(rate, known_rate, rtol=1e-9, atol=0):
-            raise ValueError(f"输入采样率与样本元数据不符（{known_rate:g} Hz）。")
         rate = rate or known_rate
         image, mapping = model_spectrogram(load_iq(source))
     else:
         image = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise ValueError("无法解码输入 PNG 时频图。")
-        rate = known_rate if mapping else None
+        if mapping and (mapping["image_height"], mapping["image_width"]) != image.shape[:2]:
+            mapping = None
+        rate = known_rate
     try:
         # predictor 保存设备和参数状态，避免多个请求交叉修改。
         with _MODEL_LOCK:
@@ -117,6 +105,8 @@ def detect_signals(parameters, output_dir):
         files.append(artifact(model_input, "spectrogram", sample_id))
     result = {
         "model": WEIGHT_NAME, "sample_id": sample_id, "input_file": parameters.input_file,
+        "source_sample": sample.model_dump(exclude_none=True) if sample else None,
+        "detection_confidence_threshold": parameters.confidence, "nms_iou_threshold": parameters.iou,
         "input_kind": "iq" if is_iq else "image", "device": parameters.device,
         "image_width": image.shape[1], "image_height": image.shape[0],
         "detection_count": len(boxes), "detections": boxes,

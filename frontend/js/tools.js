@@ -10,22 +10,25 @@ const INPUT_LABELS = {
   device: "推理设备", iq_file: "IQ 文件", fft_size: "FFT 大小", analysis: "分析类型",
   model: "模型", capture_file: "报文文件", display_filter: "协议显示过滤条件",
   fields: "字段（逗号分隔）", predictions: "预测结果", labels: "真实标签", metrics: "评价指标",
+  evaluation_iou: "评价 IoU 阈值", evaluation_confidence: "评价置信度阈值", preview_limit: "报文预览数量",
 };
 const FILE_FIELDS = {
   input_file: [".npy", ".png"], iq_file: [".npy"], capture_file: [".pcap", ".pcapng", ".cap"],
-  predictions: [".json", ".txt", ".csv"], labels: [".json", ".txt", ".csv"],
+  predictions: [".json"], labels: [".txt"],
 };
 const DEFAULTS = {
   modulation: "BPSK", num_samples: 262144, snr_db: 10, signal_count: 1, sample_count: 1,
-  seed: 0, confidence: 0.25, iou: 0.45, metrics: ["Precision", "Recall", "F1"],
+  seed: 0, confidence: 0.25, iou: 0.45, metrics: ["Precision", "Recall", "F1", "mAP50", "mAP50-95", "推理耗时"],
 };
 const RESULT_FIELDS = ["采样点数", "采样率（Hz）", "时长（s）", "FFT 大小"];
 const IQ_TOOL = "NumPy / SciPy";
 const GENERATOR = "TorchSig";
 const DETECTOR = "YOLO11n";
+const METRICS = "Detection Metrics";
+const TSHARK = "TShark";
 const FILE_LABELS = {
   iq: "IQ 数据", spectrogram: "时频图", labels: "真实标签", metadata: "元数据",
-  detection_image: "检测图", predictions: "预测结果",
+  detection_image: "检测图", predictions: "预测结果", evaluation: "评价报告", protocol_analysis: "协议分析报告",
 };
 const IQ_VIEWS = {waveform: "时域曲线", frequency_hz: "双边频谱", spectrogram: "时频图"};
 const artifactUrl = (path) => "/api/tools/artifact?path=" + encodeURIComponent(path);
@@ -33,14 +36,15 @@ const artifactUrl = (path) => "/api/tools/artifact?path=" + encodeURIComponent(p
 function compactPath(path) {
   const parts = path.split("/");
   if (parts[0] === "results") {
-    const run = parts[parts.indexOf("outputs") - 1];
+    const run = parts.find((part) => /^D-[a-f0-9]{32}$/.test(part));
+    if (!run) return parts.at(-1);
     return "工具输出 " + run.slice(2, 10) + " / " + parts.at(-1);
   }
   return parts[1] === "iq" ? parts[2] + " / " + parts.at(-1) : parts.at(-1);
 }
 
 /** 文件参数可以选择样本或上传，参数读取返回原值供服务端校验。 */
-function fileControl(field, id, paths) {
+function fileControl(field, id, paths, empty = false) {
   const value = element("div", "", "file-value");
   const fileLabel = element("label", "选择文件", "button file-button");
   const file = document.createElement("input");
@@ -59,19 +63,61 @@ function fileControl(field, id, paths) {
   select.addEventListener("change", () => { uploadRow.hidden = Boolean(select.value); });
   function refresh(available, preserve = true) {
     const previous = select.value;
-    selectOptions(select, [...available.map((path) => [path, compactPath(path)]), ["", "上传文件"]]);
+    selectOptions(select, [...available.map((path) => [path, compactPath(path)]),
+      ["", field === "labels" ? "自动匹配，或上传对应标签" : "上传文件"]]);
     if (preserve && (available.includes(previous) || !previous)) select.value = previous;
     select.hidden = !available.length;
     uploadRow.hidden = Boolean(select.value);
   }
   refresh(paths, false);
+  if (empty) {
+    select.value = "";
+    uploadRow.hidden = false;
+  }
   value.append(select);
   value.append(uploadRow);
   return {value, inputId: paths.length ? select.id : file.id, refresh,
     read: () => select.value || file.files[0] || ""};
 }
 
+/** 每个文件控件代表一个配对顺序，支持混合选择已有文件和上传。 */
+function multiFileControl(field, id, paths) {
+  const wrapper = element("div", "", "file-value");
+  const rows = element("div", "", "file-value");
+  const entries = [];
+  let serial = 0;
+  let available = paths;
+  function addRow() {
+    const row = element("div", "", "file-value");
+    const control = fileControl(field, id + "-" + serial++, available, field === "labels" || entries.length > 0);
+    const remove = element("button", "移除此项");
+    remove.type = "button";
+    const entry = {row, control};
+    remove.addEventListener("click", () => {
+      entries.splice(entries.indexOf(entry), 1);
+      row.remove();
+      if (!entries.length) addRow();
+    });
+    row.append(control.value);
+    if (entries.length) row.append(remove);
+    entries.push(entry);
+    rows.append(row);
+  }
+  const add = element("button", "再加一项");
+  add.type = "button";
+  add.addEventListener("click", addRow);
+  wrapper.append(rows, add);
+  addRow();
+  return {value: wrapper, inputId: entries[0].control.inputId,
+    refresh: (next) => { available = next; for (const entry of entries) entry.control.refresh(available); },
+    read: () => {
+      const files = entries.map((entry) => entry.control.read());
+      return field === "labels" && files.every((file) => !file) ? [] : files;
+    }};
+}
+
 function makeControl(field, schema, choices, config, paths, id) {
+  if (field === "predictions" || field === "labels") return multiFileControl(field, id, paths);
   if (FILE_FIELDS[field]) return fileControl(field, id, paths);
   const definition = schema.anyOf?.find((option) => option.type !== "null") || schema;
   const options = choices || definition.enum || (definition.const ? [definition.const] : null);
@@ -170,6 +216,55 @@ function boxCoordinates([x1, y1, x2, y2], digits) {
   return point(x1, y1) + " → " + point(x2, y2);
 }
 
+function renderMetrics(node, result) {
+  const overview = element("div");
+  table(overview, ["样本数", "真值数", "预测数", "参与阈值统计", "TP", "FP", "FN", "平均推理耗时（ms）"],
+    [[result.sample_count, result.truth_count, result.prediction_count, result.evaluated_count,
+      result.tp, result.fp, result.fn, result.mean_inference_ms?.toFixed(3) ?? "不可用"]]);
+  node.append(overview);
+  if (Object.keys(result.metrics).length) {
+    const scores = element("div");
+    table(scores, Object.keys(result.metrics),
+      [Object.values(result.metrics).map((value) => value?.toFixed(4) ?? "不可用")]);
+    node.append(scores);
+  }
+  const details = element("div");
+  table(details, ["样本", "标签来源", "真值", "预测", "TP", "FP", "FN", "Precision", "Recall", "F1"],
+    result.samples.map((row) => [row.sample_id, compactPath(row.labels), row.truth_count, row.prediction_count,
+      row.tp, row.fp, row.fn, row.Precision.toFixed(4), row.Recall.toFixed(4), row.F1.toFixed(4)]));
+  node.append(details);
+  for (const note of result.notes) node.append(element("p", note, "notice"));
+}
+
+function renderCapture(node, result) {
+  node.append(element("p", result.parse_status + " · " + result.capture_format +
+    " · 文件报文 " + result.packet_count + " · 匹配 " + result.matched_count +
+    " · 预览 " + result.preview_count + " · " + result.statistics_scope, "notice"));
+  const stats = element("div");
+  table(stats, ["协议 / 帧类型", "数量"], [
+    ...Object.entries(result.protocol_counts), ...Object.entries(result.frame_type_counts),
+    ...Object.entries(result.frame_subtype_counts).map(([key, count]) => ["帧类型/子类型 " + key, count]),
+  ]);
+  node.append(stats);
+  const packets = element("div");
+  table(packets, ["序号", "相对时间（s）", "源地址", "目的地址", "长度（字节）", "协议"],
+    result.packets.map((entry) => [entry.number, entry.time_s, entry.source, entry.destination, entry.length, entry.protocol]),
+    "没有匹配报文。");
+  node.append(packets);
+  if (result.packets.length) {
+    const label = element("label", "查看报文字段", "field notice");
+    const select = document.createElement("select");
+    const details = element("pre");
+    selectOptions(select, result.packets.map((packet, index) => [index, "报文 " + packet.number]));
+    const show = () => jsonText(details, result.packets[Number(select.value)].fields);
+    select.addEventListener("change", show);
+    label.append(select);
+    node.append(label, details);
+    show();
+  }
+  for (const note of result.notes) node.append(element("p", note, "notice"));
+}
+
 export async function initTools(config, datasets) {
   const [catalog, published] = await Promise.all([api("/tools"), api("/tools/files")]);
   const paths = Object.values(datasets).flatMap((samples) =>
@@ -189,7 +284,7 @@ export async function initTools(config, datasets) {
   function inputPaths(field) {
     const kinds = {input_file: ["iq", "spectrogram"], iq_file: ["iq"], labels: ["labels"],
       predictions: ["predictions"], capture_file: []};
-    const candidates = ["predictions", "labels"].includes(field) ? [] : paths;
+    const candidates = field === "predictions" ? [] : paths;
     const generated = [...availableFiles.values()].filter((item) => kinds[field].includes(item.kind))
       .map((item) => item.path);
     return [...candidates, ...generated].filter(
@@ -215,6 +310,20 @@ export async function initTools(config, datasets) {
       readers.set(field, control.read);
       if (control.refresh) selectors.set(field, control.refresh);
     }
+    if (tool.name === IQ_TOOL) {
+      const rate = rows.flatMap((row) => [...row.querySelectorAll("input")])
+        .find((input) => input.id === "param-sample_rate_hz");
+      const fileRow = rows.find((row) => row.querySelector("#param-iq_file"));
+      let edited = false;
+      function useDefault() {
+        const path = readers.get("iq_file")();
+        if (!edited) rate.value = typeof path === "string" && path.startsWith("data/iq/") ?
+          config.sample_rate_hz || "" : "";
+      }
+      rate.addEventListener("input", () => { edited = Boolean(rate.value); });
+      fileRow.addEventListener("change", useDefault);
+      useDefault();
+    }
     return {rows, readers, selectors};
   }
 
@@ -231,7 +340,7 @@ export async function initTools(config, datasets) {
     const active = running.has(current.name);
     const image = $("tool-image");
     const views = result && current.name === IQ_TOOL ? Object.keys(IQ_VIEWS).filter((key) => result[key]) : [];
-    const samples = result?.samples || [];
+    const samples = current.name === GENERATOR ? result?.samples || [] : [];
     const view = $("tool-view");
     const sample = $("tool-sample");
     const previousView = view.value;
@@ -248,6 +357,19 @@ export async function initTools(config, datasets) {
     showFiles($("tool-files"), shownFiles, samples.length > 0);
     image.hidden = !picture;
     if (picture) image.src = artifactUrl(picture.path);
+    if (current.name === METRICS && result?.pr_curve) {
+      void plot(chart, [lineTrace("PR 曲线（IoU 0.50）", result.pr_curve.recall, result.pr_curve.precision)],
+        "召回率", "精确率");
+      placeholder.hidden = true;
+      return;
+    }
+    if (current.name === TSHARK && result?.matched_count) {
+      const counts = Object.entries(result.protocol_counts).sort((a, b) => b[1] - a[1]);
+      void plot(chart, [{type: "bar", x: counts.map(([name]) => name), y: counts.map(([, count]) => count)}],
+        "协议", "报文数");
+      placeholder.hidden = true;
+      return;
+    }
     chart.hidden = views.length === 0;
     if (views.length) drawIQ(chart, result, view.value);
     if (picture || views.length) {
@@ -289,6 +411,10 @@ export async function initTools(config, datasets) {
           Math.round(box.bandwidth_hz));
         return row;
       }), result ? "模型未检测到目标。" : "暂无结果。");
+    } else if (current.name === METRICS && result) {
+      renderMetrics(node, result);
+    } else if (current.name === TSHARK && result) {
+      renderCapture(node, result);
     } else {
       table(node, ["执行结果"], [], "该工具未接入。");
     }
@@ -322,6 +448,9 @@ export async function initTools(config, datasets) {
       [IQ_TOOL]: "请按所选 IQ 文件的实际采样率配置。",
       [GENERATOR]: "生成离线 IQ、时频图和单类别检测标签。",
       [DETECTOR]: "宽带单类别检测。缺少可信坐标映射时仅显示图像坐标。",
+      [METRICS]: "标签留空时按来源自动关联；手动选择多组文件时按条目顺序配对。",
+      [TSHARK]: "离线读取报文文件；统计覆盖过滤后全量报文，列表仅展示预览。",
+      SpectrumFM: "暂未接入，计划在第四阶段验证。",
     };
     $("tool-description").textContent = descriptions[tool.name] || "未接入 · 可检查参数配置。";
     if (!forms.has(tool.name)) forms.set(tool.name, buildForm(tool));
@@ -350,6 +479,13 @@ export async function initTools(config, datasets) {
     for (const [field, read] of forms.get(name).readers) {
       const value = read();
       if (value instanceof File) files.push([field, value]);
+      else if (Array.isArray(value)) {
+        parameters[field] = value.map((item, offset) => {
+          if (!(item instanceof File)) return item;
+          files.push([field, item, offset]);
+          return null;
+        });
+      }
       else parameters[field] = value;
     }
     running.add(name);
@@ -361,7 +497,10 @@ export async function initTools(config, datasets) {
       if (files.length) {
         const batch = await upload(files.map(([, file]) => file), "tool");
         request.upload_id = batch.id;
-        for (const [index, [field]] of files.entries()) parameters[field] = batch.files[index];
+        for (const [index, [field, , offset]] of files.entries()) {
+          if (offset === undefined) parameters[field] = batch.files[index];
+          else parameters[field][offset] = batch.files[index];
+        }
       }
       const output = await post("/tools/run", request);
       outputs.set(name, output);

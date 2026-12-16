@@ -6,6 +6,8 @@ from typing import Callable, Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from src.data import DATA, datasets, find_artifact, project_path, save_output, tool_run_path
+from src.detection_metrics import METRICS, evaluate_detections, references
+from src.protocol_analysis import analyze_capture
 from src.schemas import LogRecord, ToolInput, ToolOutput
 from src.signal_detection import WEIGHT_NAME, detect_signals
 from src.signal_generation import generate_signals
@@ -15,7 +17,7 @@ FFT_SIZES = (256, 512, 1024, 2048, 4096, 8192)
 FILE_PARAMETERS = {
     "input_file": {".npy", ".png"}, "iq_file": {".npy"},
     "capture_file": {".pcap", ".pcapng", ".cap"},
-    "labels": {".json", ".txt", ".csv"}, "predictions": {".json", ".txt", ".csv"},
+    "labels": {".txt"}, "predictions": {".json"},
 }
 ARTIFACT_KINDS = {
     "input_file": {"iq", "spectrogram"}, "iq_file": {"iq"},
@@ -27,6 +29,10 @@ PARAMETER_LABELS = {
     "iou": "NMS IoU 阈值", "device": "推理设备", "weights": "宽带模型权重",
     "modulation": "调制类型", "num_samples": "采样点数", "signal_count": "每样本信号数量",
     "sample_count": "生成样本数量", "snr_db": "SNR", "seed": "随机种子",
+    "predictions": "预测结果", "labels": "真实标签", "evaluation_iou": "评价 IoU",
+    "evaluation_confidence": "评价置信度", "metrics": "评价指标",
+    "capture_file": "报文文件", "display_filter": "显示过滤条件", "fields": "提取字段",
+    "preview_limit": "预览数量",
 }
 
 
@@ -59,7 +65,7 @@ class DetectionParameters(BaseModel):
 
 class IQParameters(BaseModel):
     iq_file: str = Field(min_length=1)
-    sample_rate_hz: float = Field(ge=1e-9, le=1e12, allow_inf_nan=False)
+    sample_rate_hz: float | None = Field(None, ge=1e-9, le=1e12, allow_inf_nan=False)
     fft_size: int = 2048
     analysis: Literal["完整分析", "时长与频谱", "时长", "频谱", "时域", "时频", "基础特征"] = "完整分析"
 
@@ -79,14 +85,25 @@ class RecognitionParameters(BaseModel):
 
 class ProtocolParameters(BaseModel):
     capture_file: str = Field(min_length=1)
-    display_filter: str
-    fields: list[str]
+    display_filter: str = Field("", max_length=2048)
+    fields: list[str] = Field(default_factory=list, max_length=24)
+    preview_limit: int = Field(50, ge=1, le=250)
 
 
 class MetricParameters(BaseModel):
-    predictions: str = Field(min_length=1)
-    labels: str = Field(min_length=1)
-    metrics: list[Literal["Precision", "Recall", "F1", "mAP50", "mAP50-95", "推理耗时"]] = Field(min_length=1)
+    predictions: str | list[str]
+    labels: str | list[str] = Field(default_factory=list)
+    evaluation_iou: float = Field(0.5, gt=0, le=1, allow_inf_nan=False)
+    evaluation_confidence: float = Field(0.25, ge=0, le=1, allow_inf_nan=False)
+    metrics: list[Literal["Precision", "Recall", "F1", "mAP50", "mAP50-95", "推理耗时"]] = Field(
+        default_factory=lambda: list(METRICS), min_length=1)
+
+    @field_validator("predictions")
+    @classmethod
+    def check_predictions(cls, value):
+        if not references(value) or not all(ref.strip() for ref in references(value)):
+            raise ValueError("请选择至少一个预测结果。")
+        return value
 
 
 @dataclass(frozen=True)
@@ -103,8 +120,8 @@ TOOLS = {
     "YOLO11n": Tool("信号检测", DetectionParameters, detect_signals),
     "NumPy / SciPy": Tool("信号特征分析", IQParameters, analyze_iq),
     "SpectrumFM": Tool("信号识别", RecognitionParameters),
-    "TShark": Tool("协议分析", ProtocolParameters),
-    "Detection Metrics": Tool("性能评价", MetricParameters),
+    "TShark": Tool("协议分析", ProtocolParameters, analyze_capture),
+    "Detection Metrics": Tool("性能评价", MetricParameters, evaluate_detections),
 }
 
 
@@ -114,24 +131,26 @@ def validate_tool_files(request, fields, uploaded_files=()):
               for value in ref.model_dump(exclude={"name"}, exclude_none=True).values()}
     upload_dir = (tool_run_path(request.task_id) / "uploads").resolve()
     for field in FILE_PARAMETERS.keys() & fields.keys():
-        reference = request.parameters.get(field)
-        if reference is None or reference == "":
-            continue
+        value = request.parameters.get(field)
+        entries = value if field in ("labels", "predictions") and isinstance(value, list) else [value]
         label = PARAMETER_LABELS.get(field, field)
-        if not isinstance(reference, str) or Path(reference).suffix.lower() not in FILE_PARAMETERS[field]:
-            raise ValueError(f"{label}的文件类型或引用无效。")
-        path = project_path(reference).resolve()
-        if not path.is_file():
-            raise ValueError(f"{label}不存在，请重新选择。")
-        if reference in static and path.is_relative_to(DATA.resolve()):
-            continue
-        if (reference in uploaded_files and path.parent == upload_dir
-                and upload_dir.parent == tool_run_path(request.task_id)):
-            continue
-        published = find_artifact(reference)
-        if published and published[1].kind in ARTIFACT_KINDS[field]:
-            continue
-        raise ValueError(f"{label}未包含在允许的数据、上传文件或已发布的工具输出中。")
+        for reference in entries:
+            if reference is None or reference == "":
+                continue
+            if not isinstance(reference, str) or Path(reference).suffix.lower() not in FILE_PARAMETERS[field]:
+                raise ValueError(f"{label}的文件类型或引用无效。")
+            path = project_path(reference).resolve()
+            if not path.is_file():
+                raise ValueError(f"{label}不存在，请重新选择。")
+            if reference in static and path.is_relative_to(DATA.resolve()):
+                continue
+            if (reference in uploaded_files and path.parent == upload_dir
+                    and upload_dir.parent == tool_run_path(request.task_id)):
+                continue
+            published = find_artifact(reference)
+            if published and published[1].kind in ARTIFACT_KINDS[field]:
+                continue
+            raise ValueError(f"{label}未包含在允许的数据、上传文件或已发布的工具输出中。")
 
 
 def _failure_details(exc):

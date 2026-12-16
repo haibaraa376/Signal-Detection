@@ -1,5 +1,6 @@
 import json
 import re
+from math import isfinite
 from pathlib import Path
 from shutil import copyfileobj
 from uuid import uuid4
@@ -29,11 +30,12 @@ def datasets():
     for directory in sorted((DATA / "iq").glob("*")):
         samples = []
         for iq in sorted(directory.glob("iq/*.npy")):
+            metadata = directory / "metadata" / f"{iq.stem}.json"
             paths = {
                 "iq": iq,
                 "image": directory / "images" / "val" / f"{iq.stem}.png",
                 "labels": directory / "labels" / "val" / f"{iq.stem}.txt",
-                "metadata": directory / "metadate" / f"{iq.stem}.json",
+                "metadata": metadata if metadata.is_file() else directory / "metadate" / f"{iq.stem}.json",
             }
             samples.append(DataReference(name=iq.stem, **{
                 key: path.relative_to(ROOT).as_posix()
@@ -131,6 +133,55 @@ def list_artifacts():
                 location = _artifact_path(item.path)
                 if location and location[1] == folder.parent.name:
                     yield item, output
+
+
+def _sample_geometry(metadata):
+    """只采用明示的采样率和坐标映射，兼容旧数据的信号记录列表。"""
+    if not isinstance(metadata, dict):
+        return None, None
+    parameters = metadata.get("parameters")
+    rate = metadata.get("sample_rate_hz", parameters.get("sample_rate_hz") if isinstance(parameters, dict) else None)
+    if not isinstance(rate, (int, float)) or isinstance(rate, bool) or not isfinite(rate) or rate <= 0:
+        rate = None
+    geometry = metadata.get("spectrogram")
+    if (not isinstance(geometry, dict) or geometry.get("frequency_direction") != "high_to_low"
+            or geometry.get("time_direction") != "left_to_right"
+            or any(type(geometry.get(k)) is not int or geometry[k] <= 0
+                   for k in ("sample_count", "time_axis_samples", "image_width", "image_height"))
+            or geometry["time_axis_samples"] < geometry["sample_count"]):
+        geometry = None
+    return rate, geometry
+
+
+def sample_context(reference: str, seen=frozenset()):
+    """按完整文件引用追溯原始样本，跨运行保留标签、采样率和成图信息。"""
+    if reference in seen:
+        return None, None, None
+    published = find_artifact(reference)
+    if published:
+        _, file, output = published
+        result = output.result or {}
+        if output.request.tool_name == "TorchSig":
+            for entry in result.get("samples", []):
+                sample = DataReference.model_validate(entry["sample"])
+                if file.path in (sample.iq, sample.image):
+                    return sample, *_sample_geometry(result)
+        elif output.request.tool_name == "YOLO11n":
+            sample, _, _ = sample_context(result["input_file"], seen | {reference})
+            return sample, *_sample_geometry(result)
+    for group in datasets().values():
+        for sample in group:
+            if reference not in (sample.iq, sample.image):
+                continue
+            if not sample.metadata:
+                return sample, None, None
+            path = project_path(sample.metadata).resolve()
+            try:
+                metadata = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_relative_to(DATA.resolve()) else None
+            except (OSError, ValueError):
+                metadata = None
+            return sample, *_sample_geometry(metadata)
+    return None, None, None
 
 
 def store_upload(task_id, name, stream, index):
