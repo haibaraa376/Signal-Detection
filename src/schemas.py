@@ -68,6 +68,14 @@ class LogRecord(BaseModel):
     error: str | None = None
 
 
+class ToolArtifact(BaseModel):
+    """已发布的工具结果文件，可用于预览、下载或后续调用。"""
+
+    path: str
+    kind: Literal["iq", "spectrogram", "labels", "metadata", "detection_image", "predictions"]
+    sample_id: str
+
+
 class ToolOutput(BaseModel):
     """工具执行响应，携带原请求便于复现和审计。"""
 
@@ -77,6 +85,7 @@ class ToolOutput(BaseModel):
     elapsed_ms: float
     error: str | None = None
     log: LogRecord
+    artifacts: list[ToolArtifact] = Field(default_factory=list)
 
 
 class TaskState(BaseModel):

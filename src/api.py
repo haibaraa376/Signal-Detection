@@ -8,22 +8,18 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, JsonValue
 
-from src.data import (DATA, FILE_FIELDS, RESULTS, datasets, new_task_id, project_path,
-                      sample_rate_default, save_output, store_attachments, store_upload)
+from src.data import (DATA, FILE_FIELDS, RESULTS, datasets, find_artifact, list_artifacts, new_task_id,
+                      project_path, published_run, sample_rate_default, save_output, store_attachments,
+                      store_upload)
 from src.llm import invoke_model, model_name
 from src.preview import iq_preview
 from src.records import get_record, recent, record
 from src.schemas import DataReference, LogRecord, TaskInput, TaskKind, TaskState, ToolInput
-from src.tools import FFT_SIZES, TOOLS, run_tool
+from src.tools import FFT_SIZES, TOOLS, run_tool, validate_tool_files
 
 router = APIRouter(prefix="/api")
 SOURCE = Literal["已有测试数据", "文件导入", "运行时生成"]
 SAMPLE_FIELD = Literal["iq", "image", "labels", "metadata", "capture"]
-FILE_PARAMETERS = {
-    "input_file": {".npy", ".png"}, "iq_file": {".npy"},
-    "capture_file": {".pcap", ".pcapng", ".cap"},
-    "labels": {".json", ".txt", ".csv"}, "predictions": {".json", ".txt", ".csv"},
-}
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
 
@@ -231,31 +227,41 @@ def execute_tool(body: ToolSubmission):
     if tool is None:
         raise HTTPException(404, "工具未注册。")
     run_id = new_task_id("D")
-    allowed = {value for refs in datasets().values() for ref in refs
-               for value in ref.model_dump(exclude={"name"}, exclude_none=True).values()}
+    uploads = []
     if body.upload_id:
         batch = _upload_batch(body.upload_id, "tool")
         run_id = batch["id"]
-        allowed.update(batch["files"])
-    for field in FILE_PARAMETERS.keys() & tool.parameters.model_fields.keys():
-        value = body.parameters.get(field)
-        if value is None or value == "":
-            continue
-        if not isinstance(value, str) or value not in allowed or Path(value).suffix.lower() not in FILE_PARAMETERS[field]:
-            raise HTTPException(422, f"文件引用无效（{field}）。")
-        _checked_path(value)
+        uploads = batch["files"]
     request = ToolInput(task_id=run_id, tool_name=body.tool_name, parameters=body.parameters)
+    try:
+        validate_tool_files(request, tool.parameters.model_fields, uploads)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc
     if not record("tool", run_id, {"status": "执行中", "request": request.model_dump()}, create=True):
         raise HTTPException(409, "同一批附件已运行工具，请重新上传。")
-    output = run_tool(request)
-    try:
-        save_output(run_id, output)
-    except (OSError, ValueError):
-        # 保留真实工具返回，另记保存错误供日志页显示。
-        record("storage", run_id, LogRecord(module="结果保存", level="ERROR",
-                                            message="工具输出保存失败"), create=True)
+    output = run_tool(request, uploaded_files=uploads)
     record("tool", run_id, output)
     return output
+
+
+@router.get("/tools/files")
+def available_tool_files():
+    """输出已发布的结果引用，供工具参数选择使用。"""
+    return [{**file.model_dump(), "run_id": output.request.task_id, "tool_name": output.request.tool_name}
+            for file, output in list_artifacts()]
+
+
+@router.get("/tools/artifact")
+def serve_tool_artifact(path: str, download: bool = False):
+    """仅提供成功运行清单中的文件；IQ 等二进制数据默认下载。"""
+    located = find_artifact(path)
+    if located is None:
+        raise HTTPException(404, "工具输出文件不存在或尚未发布。")
+    file, manifest, _ = located
+    media_type = {".png": "image/png", ".json": "application/json", ".txt": "text/plain"}.get(
+        file.suffix.lower(), "application/octet-stream")
+    attachment = download or manifest.kind == "iq"
+    return FileResponse(file, media_type=media_type, filename=file.name if attachment else None)
 
 
 @router.get("/logs")
@@ -270,6 +276,9 @@ def execution_logs(operation_id: str | None = None):
         logs = [tool["log"]] if "log" in tool else []
         storage_error = get_record("storage", operation_id)
         return [*logs, storage_error] if storage_error else logs
+    direct_run = published_run(operation_id)
+    if direct_run:
+        return [direct_run.log]
     raise HTTPException(404, "运行记录不存在。")
 
 
@@ -277,7 +286,7 @@ def execution_logs(operation_id: str | None = None):
 def download_result(operation_id: str):
     if not re.fullmatch(r"[TD]-[a-f0-9]{32}", operation_id):
         raise HTTPException(404, "结果文件不存在。")
-    if not (get_record("task", operation_id) or get_record("tool", operation_id)):
+    if not (get_record("task", operation_id) or get_record("tool", operation_id) or published_run(operation_id)):
         raise HTTPException(404, "结果文件不存在。")
     path = _checked_path(RESULTS / operation_id / "result.json")
     return FileResponse(path, media_type="application/json", filename=f"{operation_id}.json")

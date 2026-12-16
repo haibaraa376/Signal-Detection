@@ -143,8 +143,14 @@
       <div class="tab-content" id="tool-result" role="tabpanel" aria-labelledby="tab-tool-result">
         <section class="block">
           <h2>分析预览</h2>
+          <div class="inline-controls">
+            <label class="field" id="tool-view-field" hidden>显示<select id="tool-view"></select></label>
+            <label class="field" id="tool-sample-field" hidden>生成样本<select id="tool-sample"></select></label>
+          </div>
           <p class="preview-empty caption" id="tool-preview">运行工具后显示分析图或数据。</p>
           <div id="tool-chart" class="chart" hidden></div>
+          <img id="tool-image" class="data-image" alt="工具输出时频图" hidden>
+          <div id="tool-files"></div>
         </section>
         <section class="block"><h2>分析数据</h2><div id="tool-data" class="table-region"></div></section>
       </div>

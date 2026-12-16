@@ -1,11 +1,12 @@
 import json
+import re
 from pathlib import Path
 from shutil import copyfileobj
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from src.schemas import DataReference
+from src.schemas import DataReference, ToolArtifact, ToolOutput
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
@@ -67,6 +68,69 @@ def sample_rate_default():
 def new_task_id(prefix="T"):
     """为每次提交或工具调用分配独立目录。"""
     return f"{prefix}-{uuid4().hex}"
+
+
+def tool_run_path(run_id: str):
+    """仅允许在 results 下操作独立的工具运行目录。"""
+    if not re.fullmatch(r"D-[a-f0-9]{32}", run_id):
+        raise ValueError("工具运行编号无效。")
+    directory = (RESULTS / run_id).resolve()
+    if directory.parent != RESULTS.resolve() or directory.name != run_id:
+        raise ValueError("工具运行目录无效。")
+    return directory
+
+
+def artifact(path: Path, kind, sample_id: str):
+    return ToolArtifact(path=path.relative_to(ROOT).as_posix(), kind=kind, sample_id=sample_id)
+
+
+def published_run(run_id: str):
+    """结果 JSON 是发布清单，只有完整保存的成功结果可复用。"""
+    try:
+        directory = tool_run_path(run_id)
+        manifest = (directory / "result.json").resolve()
+        if manifest.parent != directory:
+            return None
+        output = ToolOutput.model_validate_json(manifest.read_bytes())
+    except (OSError, ValueError, ValidationError):
+        return None
+    return output if output.status == "成功" and output.request.task_id == run_id else None
+
+
+def _artifact_path(reference: str):
+    try:
+        absolute = (ROOT / reference).resolve()
+        relative = absolute.relative_to(RESULTS.resolve())
+    except (ValueError, OSError):
+        return None
+    if len(relative.parts) < 3 or relative.parts[1] != "outputs" or not absolute.is_file():
+        return None
+    return absolute, relative.parts[0]
+
+
+def find_artifact(reference: str):
+    """解析已发布的精确文件引用，并校验真实路径仍位于输出目录。"""
+    location = _artifact_path(reference)
+    if location is None:
+        return None
+    path, run_id = location
+    output = published_run(run_id)
+    if output:
+        for item in output.artifacts:
+            if item.path == reference:
+                return path, item, output
+    return None
+
+
+def list_artifacts():
+    """列出已完成的文件，不读取未发布的中间输出。"""
+    for folder in sorted(RESULTS.glob("D-*/outputs")):
+        output = published_run(folder.parent.name)
+        if output:
+            for item in output.artifacts:
+                location = _artifact_path(item.path)
+                if location and location[1] == folder.parent.name:
+                    yield item, output
 
 
 def store_upload(task_id, name, stream, index):
