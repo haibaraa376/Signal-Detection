@@ -1,0 +1,33 @@
+# API配置
+.env
+.env.*
+!.env.example
+
+# Python缓存
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 本地环境
+.venv/
+venv/
+
+# 数据及模型权重
+data/
+results/
+*.pt
+*.pth
+*.onnx
+
+# 本地数据库及日志
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# IDE配置
+.vscode/
+.idea/
+
+# 项目内部资料（未经确认不公开）
+doc/

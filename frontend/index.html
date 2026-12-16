@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>无线信号分析工作台</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  <script defer src="/vendor/plotly.min.js"></script>
+  <script type="module" src="/static/js/common.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <h1>无线信号分析工作台</h1>
+  <nav aria-label="主导航">
+    <button type="button" data-page="analysis" aria-current="page">智能分析</button>
+    <button type="button" data-page="tools">工具调试</button>
+  </nav>
+</header>
+<noscript><p class="notice">请启用 JavaScript 以使用工作台。</p></noscript>
+<p id="startup-error" class="notice error" hidden></p>
+
+<main id="page-analysis" class="page" aria-label="智能分析">
+  <div class="toolbar data-toolbar">
+    <label class="field task-type">任务类型<select id="task-type"></select></label>
+    <label class="field data-source">数据来源<select id="source"></select></label>
+    <label id="dataset-field" class="field dataset">数据集<select id="dataset"></select></label>
+    <label id="sample-field" class="field sample">样本<select id="sample"></select></label>
+    <div id="import-field" class="import-field" hidden>
+      <label class="button file-button">导入文件<input id="attachments" type="file" multiple></label>
+      <label id="import-sample-field" class="field sample" hidden>
+        导入样本<select id="import-sample"></select>
+      </label>
+    </div>
+    <div class="model-service">
+      <div><strong id="model-name">—</strong><span id="model-status" class="caption" role="status">API 连接未测试</span></div>
+      <button id="test-model" type="button">测试连接</button>
+    </div>
+  </div>
+  <div class="workspace analysis-workspace">
+    <aside class="pane side-pane task-pane">
+      <h2 class="band">任务输入</h2>
+      <div class="task-controls">
+        <textarea id="instruction" aria-label="自然语言任务" maxlength="12000"
+          placeholder="输入检测、分析或性能测试要求"></textarea>
+        <button class="primary" id="submit-task" type="button">执行任务</button>
+        <label id="history-field" class="field" hidden>历史任务<select id="task-history"></select></label>
+        <p id="task-state" class="caption" role="status">当前状态 · 待提交</p>
+        <p id="task-error" class="caption" role="status" hidden></p>
+      </div>
+      <h2 class="band">智能体与工具调用记录</h2>
+      <div class="activity">
+        <ul id="activity-list" class="activity-list"></ul>
+        <p id="empty-activity" class="caption">暂无调用记录。</p>
+      </div>
+    </aside>
+    <section class="pane tabbed" id="analysis-results">
+      <div class="tabs" role="tablist" aria-label="分析结果">
+        <button type="button" role="tab" id="tab-plan" aria-controls="plan" aria-selected="true">评估调度</button>
+        <button type="button" role="tab" id="tab-generation" aria-controls="generation" aria-selected="false">信号生成</button>
+        <button type="button" role="tab" id="tab-analysis" aria-controls="analysis" aria-selected="false">信号分析</button>
+        <button type="button" role="tab" id="tab-report" aria-controls="report" aria-selected="false">综合报告</button>
+        <button type="button" role="tab" id="tab-run-logs" aria-controls="run-logs" aria-selected="false">运行日志</button>
+      </div>
+      <div class="tab-content" id="plan" role="tabpanel" aria-labelledby="tab-plan">
+        <section class="block"><h2>任务解析结果</h2><div id="parsed-task"></div></section>
+        <section class="block"><h2>任务计划</h2><div id="plan-table" class="table-region plan-table"></div></section>
+        <div class="detail-grid">
+          <section class="block"><h2>步骤详情</h2><p class="caption">任务规划与调度未接入。</p></section>
+          <section class="block"><h2>计划调整记录</h2><p class="caption">暂无记录。</p></section>
+        </div>
+      </div>
+      <div class="tab-content" id="generation" role="tabpanel" aria-labelledby="tab-generation" hidden>
+        <section class="block"><h2>生成参数</h2><div id="generation-parameters" class="table-region"></div></section>
+        <section class="block"><h2>生成样本</h2><div id="generation-samples" class="table-region"></div></section>
+        <section class="block"><h2>已有样本预览</h2><div id="generation-preview"></div></section>
+        <section class="block"><h2>样本校验与下载</h2><p class="caption">生成及校验未接入。已有样本附件可在预览区域下载。</p></section>
+      </div>
+      <div class="tab-content" id="analysis" role="tabpanel" aria-labelledby="tab-analysis" hidden>
+        <section class="block">
+          <h2>信号预览</h2>
+          <div id="signal-controls" class="inline-controls" hidden>
+            <label class="field">采样率（Hz）<input id="preview-rate" type="number" min="0" max="1000000000000" step="any"></label>
+            <button id="refresh-iq" type="button">更新预览</button>
+            <label class="field">显示<select id="signal-view">
+              <option value="waveform">时域波形</option><option value="spectrum">双边频谱</option><option value="spectrogram">时频图</option>
+            </select></label>
+          </div>
+          <p id="preview-note" class="caption" role="status"></p>
+          <div id="signal-chart" class="chart" hidden></div>
+          <div id="analysis-attachments"></div>
+        </section>
+        <section class="block"><h2>信号检测结果</h2><div id="detector-table" class="table-region"></div></section>
+        <div class="detail-grid">
+          <section class="block"><h2>特征与调制识别</h2><p class="caption">专业特征提取和 SpectrumFM 未接入。</p></section>
+          <section class="block"><h2>协议分析</h2><p class="caption">TShark 未接入。</p></section>
+        </div>
+      </div>
+      <div class="tab-content" id="report" role="tabpanel" aria-labelledby="tab-report" hidden>
+        <section class="block"><h2>性能指标</h2><div id="metrics-table" class="table-region"></div></section>
+        <section class="block"><h2>性能对比曲线</h2><p class="caption">暂无结果。</p></section>
+        <section class="block"><h2>综合评估结论</h2><p class="caption">暂无结果。</p></section>
+        <button type="button" disabled>导出报告</button>
+      </div>
+      <div class="tab-content" id="run-logs" role="tabpanel" aria-labelledby="tab-run-logs" hidden>
+        <section class="block"><h2>任务运行记录</h2><div id="task-log-table" class="table-region"></div></section>
+        <div class="detail-grid">
+          <details><summary>结构化输入</summary><pre id="task-input"></pre></details>
+          <details><summary>结构化输出</summary><pre id="task-output"></pre></details>
+        </div>
+        <a id="task-download" class="button" hidden>下载任务记录</a>
+        <section class="block"><h2>API 连接测试</h2><div id="connection-log-table" class="table-region"></div></section>
+      </div>
+    </section>
+  </div>
+  <footer class="statusbar" aria-label="任务状态" aria-live="polite">
+    <strong id="task-status">待提交</strong><span id="task-id" hidden></span><span id="task-elapsed" hidden></span>
+  </footer>
+</main>
+
+<main id="page-tools" class="page" aria-label="工具调试" hidden>
+  <div class="toolbar tool-toolbar">
+    <button class="primary" id="run-tool" type="submit" form="tool-form">运行工具</button>
+    <button id="reset-tool" type="button">重置参数</button>
+    <button id="export-tool" type="button" disabled>导出结果</button>
+  </div>
+  <div class="workspace tool-workspace">
+    <aside class="pane side-pane">
+      <h2 class="band">工具列表</h2>
+      <nav id="tool-list" class="tool-list" aria-label="工具列表"></nav>
+    </aside>
+    <section class="pane parameter-pane">
+      <h2 id="tool-title" class="band">参数配置</h2>
+      <p id="tool-description" class="caption tool-description"></p>
+      <form id="tool-form" class="property-editor"></form>
+      <p id="tool-error" class="caption error" role="alert" hidden></p>
+    </section>
+    <section class="pane tabbed" id="tool-results">
+      <div class="tabs" role="tablist" aria-label="工具结果">
+        <button type="button" role="tab" id="tab-tool-result" aria-controls="tool-result" aria-selected="true">执行结果</button>
+        <button type="button" role="tab" id="tab-tool-json" aria-controls="tool-json" aria-selected="false">结构化返回值</button>
+        <button type="button" role="tab" id="tab-tool-logs" aria-controls="tool-logs" aria-selected="false">执行日志</button>
+      </div>
+      <div class="tab-content" id="tool-result" role="tabpanel" aria-labelledby="tab-tool-result">
+        <section class="block">
+          <h2>分析预览</h2>
+          <p class="preview-empty caption" id="tool-preview">运行工具后显示分析图或数据。</p>
+          <div id="tool-chart" class="chart" hidden></div>
+        </section>
+        <section class="block"><h2>分析数据</h2><div id="tool-data" class="table-region"></div></section>
+      </div>
+      <div class="tab-content" id="tool-json" role="tabpanel" aria-labelledby="tab-tool-json" hidden>
+        <h2>工具输入与输出</h2><pre id="tool-output"></pre>
+      </div>
+      <div class="tab-content" id="tool-logs" role="tabpanel" aria-labelledby="tab-tool-logs" hidden>
+        <h2>工具运行记录</h2><div id="tool-log-table" class="table-region"></div>
+      </div>
+    </section>
+  </div>
+  <footer class="statusbar" aria-label="工具状态" aria-live="polite">
+    <strong id="tool-status">待运行</strong><span id="tool-name"></span><span id="tool-elapsed" hidden></span>
+  </footer>
+</main>
+</body>
+</html>
+
