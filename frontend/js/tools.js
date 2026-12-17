@@ -3,7 +3,7 @@ import {
   selectOptions, setMessage, table, upload,
 } from "./common.js";
 
-const INPUT_LABELS = {
+export const INPUT_LABELS = {
   modulation: "调制类型", sample_rate_hz: "采样率（Hz）", num_samples: "采样点数",
   snr_db: "SNR（dB）", signal_count: "信号数量", sample_count: "样本数量", seed: "随机种子",
   input_file: "输入文件", weights: "模型权重", confidence: "置信度阈值", iou: "IoU 阈值",
@@ -30,8 +30,8 @@ const FILE_LABELS = {
   iq: "IQ 数据", spectrogram: "时频图", labels: "真实标签", metadata: "元数据",
   detection_image: "检测图", predictions: "预测结果", evaluation: "评价报告", protocol_analysis: "协议分析报告",
 };
-const IQ_VIEWS = {waveform: "时域曲线", frequency_hz: "双边频谱", spectrogram: "时频图"};
-const artifactUrl = (path) => "/api/tools/artifact?path=" + encodeURIComponent(path);
+export const IQ_VIEWS = {waveform: "时域曲线", frequency_hz: "双边频谱", spectrogram: "时频图"};
+export const artifactUrl = (path) => "/api/tools/artifact?path=" + encodeURIComponent(path);
 
 function compactPath(path) {
   const parts = path.split("/");
@@ -163,7 +163,7 @@ function makeControl(field, schema, choices, config, paths, id) {
   return {value, inputId: id, read};
 }
 
-function showFiles(node, files, previewContent = false) {
+export function showFiles(node, files, previewContent = false) {
   const links = element("div", "", "download-links");
   node.replaceChildren();
   for (const file of files) {
@@ -194,7 +194,7 @@ function showFiles(node, files, previewContent = false) {
   }
 }
 
-function drawIQ(chart, result, view) {
+export function drawIQ(chart, result, view) {
   if (view === "waveform") {
     const wave = result.waveform;
     void plot(chart, [lineTrace("I", wave.x, wave.i), lineTrace("Q", wave.x, wave.q)], "时间（s）", "IQ 幅度");
@@ -216,7 +216,7 @@ function boxCoordinates([x1, y1, x2, y2], digits) {
   return point(x1, y1) + " → " + point(x2, y2);
 }
 
-function renderMetrics(node, result) {
+export function renderMetrics(node, result) {
   const overview = element("div");
   table(overview, ["样本数", "真值数", "预测数", "参与阈值统计", "TP", "FP", "FN", "平均推理耗时（ms）"],
     [[result.sample_count, result.truth_count, result.prediction_count, result.evaluated_count,
@@ -236,7 +236,7 @@ function renderMetrics(node, result) {
   for (const note of result.notes) node.append(element("p", note, "notice"));
 }
 
-function renderCapture(node, result) {
+export function renderCapture(node, result) {
   node.append(element("p", result.parse_status + " · " + result.capture_format +
     " · 文件报文 " + result.packet_count + " · 匹配 " + result.matched_count +
     " · 预览 " + result.preview_count + " · " + result.statistics_scope, "notice"));
@@ -263,6 +263,27 @@ function renderCapture(node, result) {
     show();
   }
   for (const note of result.notes) node.append(element("p", note, "notice"));
+}
+
+export function renderDetections(node, result) {
+  const headers = ["类别", "置信度", "像素框", "归一化框"];
+  if (result) {
+    node.append(element("p", "检测数量 " + result.detection_count +
+      " · 模型推理 " + result.inference_ms + " ms" +
+      " · " + (result.coordinate_system === "image_only" ?
+        "仅图像坐标，缺少可信采样率或坐标映射" : "时间及基带频率为估算值"), "notice"));
+  }
+  const grid = element("div", "", "detection-table");
+  node.append(grid);
+  const physical = result?.coordinate_system === "relative_baseband";
+  if (physical) headers.push("时间（s）", "基带范围（Hz）", "带宽（Hz）");
+  table(grid, headers, (result?.detections || []).map((box) => {
+    const row = [box.class_id, box.confidence.toFixed(3), boxCoordinates(box.xyxy_pixels, 1),
+      boxCoordinates(box.xyxy_normalized, 3)];
+    if (physical) row.push(interval(box.time_range_s, 4), interval(box.baseband_frequency_range_hz, 5),
+      Math.round(box.bandwidth_hz));
+    return row;
+  }), result ? "模型未检测到目标。" : "暂无结果。");
 }
 
 export async function initTools(config, datasets) {
@@ -394,23 +415,7 @@ export async function initTools(config, datasets) {
         (result?.samples || []).map((row) => [row.sample.name, result.parameters.num_samples,
           result.parameters.modulation, result.parameters.snr_db, row.actual_signal_count, row.attempts]));
     } else if (current.name === DETECTOR) {
-      const headers = ["类别", "置信度", "像素框", "归一化框"];
-      if (result) {
-        node.append(element("p", "检测数量 " + result.detection_count +
-          " · 模型推理 " + result.inference_ms + " ms" +
-          " · " + (result.coordinate_system === "image_only" ? "图像坐标" : "时间及基带频率为估算值"), "notice"));
-      }
-      const grid = element("div", "", "detection-table");
-      node.append(grid);
-      const physical = result?.coordinate_system === "relative_baseband";
-      if (physical) headers.push("时间（s）", "基带范围（Hz）", "带宽（Hz）");
-      table(grid, headers, (result?.detections || []).map((box) => {
-        const row = [box.class_id, box.confidence.toFixed(3), boxCoordinates(box.xyxy_pixels, 1),
-          boxCoordinates(box.xyxy_normalized, 3)];
-        if (physical) row.push(interval(box.time_range_s, 4), interval(box.baseband_frequency_range_hz, 5),
-          Math.round(box.bandwidth_hz));
-        return row;
-      }), result ? "模型未检测到目标。" : "暂无结果。");
+      renderDetections(node, result);
     } else if (current.name === METRICS && result) {
       renderMetrics(node, result);
     } else if (current.name === TSHARK && result) {

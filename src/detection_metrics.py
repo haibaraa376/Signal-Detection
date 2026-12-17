@@ -106,7 +106,7 @@ def _ap(matches, confidence, target_count):
     return result, {"recall": recall[points, 0].tolist(), "precision": precision[points, 0].tolist()}
 
 
-def evaluate_detections(parameters, output_dir):
+def evaluate_detections(parameters, output_dir, *, task=None):
     """校验配对，计算固定阈值统计和基于已保留预测的全局 AP。"""
     prediction_refs, label_refs = references(parameters.predictions), references(parameters.labels)
     if label_refs and len(prediction_refs) != len(label_refs):
@@ -118,7 +118,7 @@ def evaluate_detections(parameters, output_dir):
     for index, prediction_ref in enumerate(prediction_refs):
         prediction, boxes = _read_predictions(prediction_ref)
         source = prediction.get("input_file")
-        sample, _, _ = sample_context(source) if isinstance(source, str) else (None, None, None)
+        sample, _, _ = sample_context(source, task=task) if isinstance(source, str) else (None, None, None)
         provided = label_refs[index] if label_refs else None
         expected = sample.labels if sample else None
         if provided and expected and provided != expected:

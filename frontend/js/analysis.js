@@ -2,6 +2,8 @@ import {
   $, api, element, jsonText, lineTrace, logsTable, plot, post, resultLink,
   selectOptions, setMessage, table, textValue, timeText, upload,
 } from "./common.js";
+import {artifactUrl, drawIQ, INPUT_LABELS, IQ_VIEWS, renderCapture,
+  renderDetections, renderMetrics, showFiles} from "./tools.js";
 
 const FIELD_NAMES = {iq: "IQ 数据", image: "时频图", labels: "真实标签", metadata: "元数据", capture: "协议报文"};
 const SESSION_KEY = "workbench.tasks";
@@ -22,16 +24,14 @@ export async function initAnalysis(config, datasets) {
   let taskLogs = [];
   let connectionLogs = [];
   let selectedStatus = 0;
+  let pollTimer;
+  const results = new Map();
 
   selectOptions($("task-type"), config.task_types);
   selectOptions($("source"), config.sources);
   selectOptions($("dataset"), Object.keys(datasets));
   $("attachments").accept = config.accept.join(",");
   $("model-name").textContent = config.model;
-  table($("generation-parameters"), ["参数", "取值"], [], "TorchSig 自动生成未接入。");
-  table($("generation-samples"), ["样本编号", "IQ 文件", "时频图", "真实标签"], []);
-  table($("detector-table"), ["编号", "中心频率", "带宽", "置信度"], [], "YOLO11n 未接入。");
-  table($("metrics-table"), ["Precision", "Recall", "F1", "mAP50", "mAP50-95", "推理耗时"], []);
   logsTable($("connection-log-table"), connectionLogs);
 
   function locator() {
@@ -183,7 +183,7 @@ export async function initAnalysis(config, datasets) {
       if (revision !== uploadRevision) return;
       batch = uploaded;
       selectOptions($("import-sample"), batch.samples.map((ref, index) => [index, ref.name]));
-      setMessage($("task-error"), "已导入 " + files.length + " 个文件。", "success");
+      setMessage($("task-error"), "已导入 " + files.length + " 个文件。提交时处理整批附件。", "success");
       void selectSample();
     } catch (error) {
       if (revision === uploadRevision) setMessage($("task-error"), error.message, "error");
@@ -201,13 +201,111 @@ export async function initAnalysis(config, datasets) {
     if (selection) $("task-history").value = selection;
   }
 
+  function renderResults(tab) {
+    const targets = {
+      generation: ["generation-parameters", "generation-samples", "generation-checks"],
+      analysis: ["detector-table", "iq-results", "capture-results"],
+      report: ["metrics-table", "pr-results"],
+    };
+    for (const id of targets[tab] || []) $(id).replaceChildren();
+    const panels = {
+      TorchSig: ["generation", "generation-samples"], YOLO11n: ["analysis", "detector-table"],
+      "NumPy / SciPy": ["analysis", "iq-results"], TShark: ["analysis", "capture-results"],
+      "Detection Metrics": ["report", "metrics-table"],
+    };
+    for (const output of results.values()) {
+      const [section, target] = panels[output.request.tool_name];
+      if (section !== tab) continue;
+      const {result, artifacts} = output;
+      const group = element("div", "", "notice");
+      group.append(element("p", "运行 " + output.request.task_id));
+      $(target).append(group);
+      if (!result) {
+        group.append(element("p", output.error || "结果读取失败。", "error"));
+        continue;
+      }
+      const files = element("div");
+      group.append(files);
+      showFiles(files, output.request.tool_name === "TorchSig" ? [] : artifacts);
+      const link = element("a", "下载运行结果");
+      link.href = resultLink(output.request.task_id);
+      files.append(link);
+      if (target === "generation-samples") {
+        const params = element("div");
+        $("generation-parameters").append(params);
+        table(params, ["参数", "取值"], Object.entries(result.parameters)
+          .map(([key, value]) => [INPUT_LABELS[key] || key, value]));
+        for (const row of result.samples) {
+          const sample = element("details");
+          sample.append(element("summary", row.sample.name + " · " + row.actual_signal_count + " 个信号"));
+          const image = element("img", "", "data-image");
+          image.src = artifactUrl(row.sample.image);
+          image.alt = row.sample.name + " 时频图";
+          image.loading = "lazy";
+          const links = element("div");
+          showFiles(links, artifacts.filter((item) => item.sample_id === row.sample.name), true);
+          sample.append(image, links);
+          group.append(sample);
+        }
+        $("generation-checks").append(element("p", "工具已保存并校验 " + result.sample_count +
+          " 个样本，共 " + result.signal_count + " 个信号。调制类型为生成设定。", "caption"));
+      } else if (target === "detector-table") {
+        group.append(element("p", result.sample_id));
+        const image = element("img", "", "data-image");
+        image.src = artifactUrl(result.detection_image);
+        image.alt = result.sample_id + " 检测图";
+        image.loading = "lazy";
+        group.append(image);
+        renderDetections(group, result);
+      } else if (target === "iq-results") {
+        const grid = element("div");
+        group.append(grid);
+        table(grid, ["采样点数", "采样率（Hz）", "时长（s）", "平均功率", "峰值功率", "功率单位"],
+          [[result.sample_count, result.sample_rate_hz, result.duration_s, result.average_power,
+            result.peak_power, result.power_unit]]);
+        const views = Object.keys(IQ_VIEWS).filter((key) => result[key]);
+        if (views.length) {
+          const label = element("label", "分析图表", "field");
+          const select = element("select");
+          const chart = element("div", "", "chart");
+          selectOptions(select, views.map((key) => [key, IQ_VIEWS[key]]));
+          label.append(select);
+          group.append(label, chart);
+          select.addEventListener("change", () => drawIQ(chart, result, select.value));
+          drawIQ(chart, result, select.value);
+        }
+      } else if (target === "capture-results") {
+        renderCapture(group, result);
+      } else {
+        renderMetrics(group, result);
+        group.append(element("p", "评价 IoU " + result.parameters.evaluation_iou +
+          " · 评价置信度 " + result.parameters.evaluation_confidence, "caption"));
+        if (result.pr_curve?.recall.length && result.pr_curve.recall.length === result.pr_curve.precision.length) {
+          const chart = element("div", "", "chart");
+          $("pr-results").append(chart);
+          void plot(chart, [lineTrace("PR 曲线（IoU 0.50）", result.pr_curve.recall, result.pr_curve.precision)],
+            "召回率", "精确率");
+        }
+      }
+    }
+    for (const id of targets[tab] || []) {
+      if (!$(id).childElementCount) $(id).append(element("p", "暂无结果。", "caption"));
+    }
+  }
+
+  function activeTab() {
+    return ["generation", "analysis", "report"].find((tab) => !$(tab).hidden);
+  }
+
   function showTask(state) {
     const status = state?.status || "待提交";
-    const tone = status === "失败" ? "error" : status === "解析完成" ? "success" : "";
+    const tone = status === "失败" ? "error" : ["已完成", "解析完成"].includes(status) ? "success" : "";
     setMessage($("task-status"), status, tone);
     setMessage($("task-state"), "当前状态 · " + status, tone);
     setMessage($("task-id"), state ? "任务编号 " + state.request.task_id : "");
-    const elapsed = (state?.logs || []).map((log) => log.elapsed_ms).filter((value) => value != null);
+    taskLogs = [...(state?.logs || []), ...(state?.tool_calls || []).map((call) => call.log)]
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    const elapsed = taskLogs.map((log) => log.elapsed_ms).filter((value) => value != null);
     setMessage($("task-elapsed"), elapsed.length ? "耗时 " + elapsed.reduce((a, b) => a + b, 0).toFixed(2) + " ms" : "");
     const analysis = state?.analysis;
     if (analysis) {
@@ -221,8 +319,14 @@ export async function initAnalysis(config, datasets) {
     }
     table($("plan-table"), ["步骤", "子任务", "执行智能体", "工具", "执行状态"],
       (state?.plan || []).map((step) => [step.step, step.subtask, step.agent, step.tool, step.status]),
-      "任务规划与调度未接入。");
-    taskLogs = [...(state?.logs || []), ...(state?.tool_calls || []).map((call) => call.log)];
+      "暂无计划。");
+    const active = [state?.current_agent, state?.current_tool, state?.current_run].filter(Boolean).join(" · ");
+    table($("step-detail"), ["步骤", "前置步骤", "详情", "工具运行"],
+      (state?.plan || []).map((step) => [step.step, step.depends_on?.join("、") || null,
+        step.step === state.current_step ? active : step.detail,
+        state.tool_calls.filter((call) => call.plan_step === step.step).map((call) => call.request.task_id).join("、")]));
+    $("plan-changes").replaceChildren(...(state?.plan_changes?.length ? state.plan_changes : ["暂无记录。"])
+      .map((change) => element("p", change, "caption")));
     $("activity-list").replaceChildren(...taskLogs.map((log) => {
       const row = element("li");
       row.append(element("strong", log.module));
@@ -236,19 +340,57 @@ export async function initAnalysis(config, datasets) {
     $("empty-activity").hidden = Boolean(taskLogs.length);
     logsTable($("task-log-table"), taskLogs);
     jsonText($("task-input"), state?.request);
-    jsonText($("task-output"), analysis);
-    $("task-download").hidden = !state || state.status === "执行中";
-    if (state) $("task-download").href = resultLink(state.request.task_id);
+    jsonText($("task-output"), state?.final_result || (status === "解析完成" ? analysis : null));
+    $("report-conclusion").replaceChildren(...(state?.final_result?.conclusion || "暂无结论。").split("\n")
+      .map((line) => element("p", line)));
+    for (const id of ["task-download", "report-download"]) {
+      $(id).hidden = !state || status === "执行中";
+      if (state) $(id).href = resultLink(state.request.task_id);
+    }
+  }
+
+  function changeTask() {
+    clearTimeout(pollTimer);
+    results.clear();
+    renderResults(activeTab());
+    showTask(null);
+    return ++selectedStatus;
+  }
+
+  async function followTask(state, revision) {
+    if (revision !== selectedStatus) return;
+    showTask(state);
+    const newCalls = state.tool_calls.filter((call) => call.status === "成功" && !results.has(call.request.task_id));
+    const loaded = await Promise.all(newCalls.map(async (call) => {
+      try {
+        return await api("/results/" + encodeURIComponent(call.request.task_id));
+      } catch (error) {
+        return {...call, error: error.message};
+      }
+    }));
+    if (revision !== selectedStatus) return;
+    for (const output of loaded) results.set(output.request.task_id, output);
+    if (loaded.length) renderResults(activeTab());
+    if (state.status === "执行中") {
+      pollTimer = setTimeout(() => fetchTask(state.request.task_id, revision, true), 1000);
+    }
+  }
+
+  async function fetchTask(id, revision, retry = false) {
+    try {
+      const state = await api("/tasks/" + encodeURIComponent(id));
+      if (revision !== selectedStatus) return;
+      setMessage($("task-error"), "");
+      await followTask(state, revision);
+    } catch (error) {
+      if (revision !== selectedStatus) return;
+      setMessage($("task-error"), error.message, "error");
+      if (retry) pollTimer = setTimeout(() => fetchTask(id, revision, true), 1000);
+    }
   }
 
   async function loadTask(id) {
-    const revision = ++selectedStatus;
-    try {
-      const state = await api("/tasks/" + encodeURIComponent(id));
-      if (revision === selectedStatus) showTask(state);
-    } catch (error) {
-      if (revision === selectedStatus) setMessage($("task-error"), error.message, "error");
-    }
+    await fetchTask(id, changeTask());
   }
 
   async function runTask() {
@@ -265,7 +407,8 @@ export async function initAnalysis(config, datasets) {
       return;
     }
     const body = {instruction, source, task_type: $("task-type").value, ...locator()};
-    const revision = ++selectedStatus;
+    const revision = changeTask();
+    const files = [...$("attachments").files];
     submitting = true;
     syncControls();
     setMessage($("task-error"), "");
@@ -276,17 +419,17 @@ export async function initAnalysis(config, datasets) {
     $("task-download").hidden = true;
     try {
       if (body.upload_id && usedBatch) {
-        const uploaded = await upload([...$("attachments").files], "task");
+        const uploaded = await upload(files, "task");
         body.upload_id = uploaded.id;
       }
-      if (body.upload_id) usedBatch = true;
+      if (body.upload_id && batch?.id === body.upload_id) usedBatch = true;
       const state = await post("/tasks", body);
       const id = state.request.task_id;
       taskHistory = [{id, label: id.slice(0, 10) + " · " + state.request.task_type}, ...taskHistory].slice(0, 30);
       sessionStorage.setItem(SESSION_KEY, JSON.stringify(taskHistory));
       if (revision === selectedStatus) {
         renderHistory(id);
-        showTask(state);
+        void followTask(state, revision);
       } else {
         renderHistory($("task-history").value);
       }
@@ -330,8 +473,16 @@ export async function initAnalysis(config, datasets) {
   $("submit-task").addEventListener("click", runTask);
   $("task-history").addEventListener("change", () => loadTask($("task-history").value));
   function showPreview() { if (iq) drawIq(); else void refreshIq(); }
-  document.addEventListener("workbench:tab", ({detail: tab}) => { if (tab === "analysis") showPreview(); });
-  document.addEventListener("workbench:page", ({detail: page}) => { if (page === "analysis") showPreview(); });
+  document.addEventListener("workbench:tab", ({detail: tab}) => {
+    if (tab === "analysis") showPreview();
+    renderResults(tab);
+  });
+  document.addEventListener("workbench:page", ({detail: page}) => {
+    if (page === "analysis") {
+      showPreview();
+      renderResults(activeTab());
+    }
+  });
   showDatasetSamples();
   syncControls();
   showTask(null);

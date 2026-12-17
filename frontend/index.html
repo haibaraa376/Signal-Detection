@@ -28,7 +28,7 @@
     <div id="import-field" class="import-field" hidden>
       <label class="button file-button">导入文件<input id="attachments" type="file" multiple></label>
       <label id="import-sample-field" class="field sample" hidden>
-        导入样本<select id="import-sample"></select>
+        预览样本（任务处理整批附件）<select id="import-sample"></select>
       </label>
     </div>
     <div class="model-service">
@@ -65,15 +65,15 @@
         <section class="block"><h2>任务解析结果</h2><div id="parsed-task"></div></section>
         <section class="block"><h2>任务计划</h2><div id="plan-table" class="table-region plan-table"></div></section>
         <div class="detail-grid">
-          <section class="block"><h2>步骤详情</h2><p class="caption">任务规划与调度未接入。</p></section>
-          <section class="block"><h2>计划调整记录</h2><p class="caption">暂无记录。</p></section>
+          <section class="block"><h2>步骤详情</h2><div id="step-detail"></div></section>
+          <section class="block"><h2>计划调整记录</h2><div id="plan-changes"></div></section>
         </div>
       </div>
       <div class="tab-content" id="generation" role="tabpanel" aria-labelledby="tab-generation" hidden>
         <section class="block"><h2>生成参数</h2><div id="generation-parameters" class="table-region"></div></section>
         <section class="block"><h2>生成样本</h2><div id="generation-samples" class="table-region"></div></section>
         <section class="block"><h2>已有样本预览</h2><div id="generation-preview"></div></section>
-        <section class="block"><h2>样本校验与下载</h2><p class="caption">生成及校验未接入。已有样本附件可在预览区域下载。</p></section>
+        <section class="block"><h2>样本校验与下载</h2><div id="generation-checks"></div></section>
       </div>
       <div class="tab-content" id="analysis" role="tabpanel" aria-labelledby="tab-analysis" hidden>
         <section class="block">
@@ -91,15 +91,15 @@
         </section>
         <section class="block"><h2>信号检测结果</h2><div id="detector-table" class="table-region"></div></section>
         <div class="detail-grid">
-          <section class="block"><h2>特征与调制识别</h2><p class="caption">专业特征提取和 SpectrumFM 未接入。</p></section>
-          <section class="block"><h2>协议分析</h2><p class="caption">TShark 未接入。</p></section>
+          <section class="block"><h2>信号特征</h2><div id="iq-results"></div></section>
+          <section class="block"><h2>协议分析</h2><div id="capture-results"></div></section>
         </div>
       </div>
       <div class="tab-content" id="report" role="tabpanel" aria-labelledby="tab-report" hidden>
         <section class="block"><h2>性能指标</h2><div id="metrics-table" class="table-region"></div></section>
-        <section class="block"><h2>性能对比曲线</h2><p class="caption">暂无结果。</p></section>
-        <section class="block"><h2>综合评估结论</h2><p class="caption">暂无结果。</p></section>
-        <button type="button" disabled>导出报告</button>
+        <section class="block"><h2>PR 曲线</h2><div id="pr-results"></div></section>
+        <section class="block"><h2>综合评估结论</h2><div id="report-conclusion"></div></section>
+        <a id="report-download" class="button" hidden>下载任务报告</a>
       </div>
       <div class="tab-content" id="run-logs" role="tabpanel" aria-labelledby="tab-run-logs" hidden>
         <section class="block"><h2>任务运行记录</h2><div id="task-log-table" class="table-region"></div></section>

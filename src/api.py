@@ -4,18 +4,19 @@ from pathlib import Path
 from math import isfinite
 from typing import Annotated, Literal, get_args
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, JsonValue
 
 from src.data import (DATA, FILE_FIELDS, RESULTS, datasets, find_artifact, list_artifacts, new_task_id,
-                      project_path, published_run, sample_rate_default, save_output, store_attachments,
+                      project_path, published_run, sample_rate_default, store_attachments,
                       store_upload)
 from src.llm import invoke_model, model_name
 from src.preview import iq_preview
 from src.records import get_record, recent, record
 from src.schemas import DataReference, LogRecord, TaskInput, TaskKind, TaskState, ToolInput
 from src.tools import FFT_SIZES, TOOLS, run_tool
+from src.workflow import run_task
 
 router = APIRouter(prefix="/api")
 SOURCE = Literal["已有测试数据", "文件导入", "运行时生成"]
@@ -102,9 +103,9 @@ def upload_files(files: Annotated[list[UploadFile], File()],
         name = Path((file.filename or "").replace(chr(92), "/")).name
         if Path(name).suffix.lower() not in allowed or ":" in name or len(name) > 180:
             raise HTTPException(422, "存在不支持的文件名或文件格式。")
-        empty_labels = purpose == "tool" and Path(name).suffix.lower() == ".txt"
+        empty_labels = Path(name).suffix.lower() == ".txt"
         if file.size is None or (not file.size and not empty_labels) or file.size > MAX_UPLOAD_BYTES:
-            raise HTTPException(422, "上传文件须不超过 200 MB，只有工具的 TXT 标签允许为空。")
+            raise HTTPException(422, "上传文件须不超过 200 MB，只有 TXT 标签允许为空。")
         items.append((name, file.file))
     upload_id = new_task_id("T" if purpose == "task" else "D")
     batch = {"id": upload_id, "purpose": purpose, "samples": [], "files": []}
@@ -176,8 +177,8 @@ def sample_iq(dataset: str | None = None, sample: str | None = None,
 
 
 @router.post("/tasks", status_code=201)
-def submit_task(body: TaskSubmission):
-    """登记任务和提交日志，调用现有模型解析，保存最终状态及文件。"""
+def submit_task(body: TaskSubmission, background: BackgroundTasks):
+    """先返回任务编号，供前端轮询后台工作流的真实进度。"""
     instruction = body.instruction.strip()
     if not instruction:
         raise HTTPException(422, "请输入任务指令。")
@@ -193,15 +194,8 @@ def submit_task(body: TaskSubmission):
     state.logs.append(LogRecord(module="智能分析", message="已提交任务"))
     if not record("task", task_id, state, create=True):
         raise HTTPException(409, "同一批附件已提交任务，请重新选择附件。")
-    state.analysis, log = invoke_model(state.request)
-    state.logs.append(log)
-    state.status = "解析完成" if state.analysis else "失败"
-    try:
-        save_output(task_id, state)
-    except OSError:
-        state.logs.append(LogRecord(module="结果保存", level="ERROR", message="任务记录保存失败"))
-    record("task", task_id, state)
-    return state
+    background.add_task(run_task, state)
+    return state.model_dump(mode="json")
 
 
 @router.get("/tasks/{task_id}")

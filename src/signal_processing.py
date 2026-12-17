@@ -66,10 +66,10 @@ def stft_preview(samples, fft_size, rate):
             "y": frequencies[bins].tolist(), "z": _amplitude_db(frames, fft_size)[:, bins].T.tolist()}
 
 
-def analyze_iq(parameters, _output_dir):
+def analyze_iq(parameters, _output_dir, *, task=None):
     """分析类型控制可视化，统计始终基于完整 IQ 记录。"""
     samples = load_iq(project_path(parameters.iq_file))
-    _, known_rate, _ = sample_context(parameters.iq_file)
+    _, known_rate, _ = sample_context(parameters.iq_file, task=task)
     rate = parameters.sample_rate_hz
     if rate and known_rate and not np.isclose(rate, known_rate, rtol=1e-9, atol=0):
         raise ValueError(f"输入采样率与样本元数据不符（{known_rate:g} Hz）。")

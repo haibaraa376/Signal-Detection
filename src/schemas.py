@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, JsonValue
 
 TaskKind = Literal["自动识别", "静态信号检测与分析", "协议数据分析", "离线信号生成与性能测试"]
-TaskStatus = Literal["执行中", "解析完成", "失败"]
+TaskStatus = Literal["执行中", "解析完成", "已完成", "部分完成", "待补充信息", "失败"]
 ToolStatus = Literal["成功", "失败", "未接入"]
 
 
@@ -46,6 +46,10 @@ class PlanStep(BaseModel):
     agent: str
     tool: str
     status: str
+    depends_on: list[int] = Field(default_factory=list)
+    source: Literal["任务附件", "生成样本"] = "任务附件"
+    detection_input: Literal["自动", "IQ", "时频图"] = "自动"
+    detail: str = ""
 
 
 class ToolInput(BaseModel):
@@ -87,6 +91,7 @@ class ToolOutput(BaseModel):
     error: str | None = None
     log: LogRecord
     artifacts: list[ToolArtifact] = Field(default_factory=list)
+    plan_step: int | None = None
 
 
 class TaskState(BaseModel):
@@ -99,4 +104,9 @@ class TaskState(BaseModel):
     tool_calls: list[ToolOutput] = Field(default_factory=list)
     final_result: dict[str, JsonValue] | None = None
     logs: list[LogRecord] = Field(default_factory=list)
+    current_step: int | None = None
+    current_agent: str | None = None
+    current_tool: str | None = None
+    current_run: str | None = None
+    plan_changes: list[str] = Field(default_factory=list)
 

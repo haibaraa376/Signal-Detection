@@ -4,6 +4,7 @@ from time import perf_counter
 
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
+from pydantic import ValidationError
 
 from src.data import ROOT
 from src.schemas import LogRecord, TaskAnalysis, TaskInput
@@ -30,6 +31,53 @@ def call_text(messages, *, json_output=False):
     client = llm.bind(response_format={"type": "json_object"}) if json_output else llm
     response = client.invoke(messages)
     return response.content, response.usage_metadata
+
+
+def structured_decision(role, prompt, context, schema, logs, *, format_retries):
+    """校验结构化决策，记录每次实际 API 调用，避免保存第三方响应正文。"""
+    messages = [
+        ("system", f"{prompt}\n只返回符合该 JSON Schema 的对象："
+         + json.dumps(schema.model_json_schema(), ensure_ascii=False)),
+        ("human", json.dumps(context, ensure_ascii=False)),
+    ]
+    for attempt in range(format_retries + 1):
+        started = perf_counter()
+        tokens = None
+        error = None
+        retry = False
+        decision = None
+        problems = ""
+        try:
+            content, tokens = call_text(messages, json_output=True)
+            try:
+                decision = schema.model_validate_json(content)
+            except ValidationError as exc:
+                problems = "；".join(
+                    f"{'.'.join(map(str, item['loc'])) or '根对象'} ({item['type']})"
+                    for item in exc.errors(include_input=False)[:6]
+                )[:300]
+                error = "模型返回的 JSON 未通过结构校验。"
+                retry = True
+            except (ValueError, TypeError):
+                error = "模型返回的 JSON 未通过结构校验。"
+                retry = True
+        except KeyError:
+            error = "请检查 .env 中的模型配置。"
+        except Exception as exc:
+            code = getattr(exc, "status_code", None)
+            status = f"（HTTP {code}）" if isinstance(code, int) else ""
+            error = f"{type(exc).__name__}{status}，请检查模型连接配置及网络。"
+        logs.append(LogRecord(
+            module="Qwen API", message=f"{role} · {'失败' if error else '成功'}",
+            level="ERROR" if error else "INFO", error=error,
+            elapsed_ms=round((perf_counter() - started) * 1000, 2),
+            tokens={key: tokens[key] for key in ("input_tokens", "output_tokens", "total_tokens")
+                    if key in tokens} if tokens else None,
+        ))
+        if not retry or attempt == format_retries:
+            return decision
+        messages.append(("human", "请修正校验问题并完整返回原任务的 JSON 决策。"
+                         f"校验位置及类型为 {problems or '根对象格式无效'}。"))
 
 
 def _task_prompt(task):

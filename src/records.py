@@ -50,3 +50,13 @@ def recent(kind, limit=30):
                           (kind, limit)).fetchall()
     return [json.loads(row[0]) for row in rows]
 
+
+def unfinished_tasks():
+    """读取上次服务退出时尚未结束的智能分析任务。"""
+    with closing(sqlite3.connect(DATABASE)) as db:
+        rows = db.execute(
+            "SELECT payload FROM records WHERE kind = 'task' AND json_extract(payload, '$.status') = ?",
+            ("执行中",),
+        ).fetchall()
+    return [json.loads(row[0]) for row in rows]
+

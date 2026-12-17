@@ -50,13 +50,13 @@ def _coordinates(box, rate, mapping):
             "baseband_frequency_range_hz": [f_low, f_high], "bandwidth_hz": f_high - f_low}
 
 
-def detect_signals(parameters, output_dir):
+def detect_signals(parameters, output_dir, *, task=None):
     """使用 Ultralytics 运行离线单类检测并保存检测图及预测清单。"""
     import cv2
 
     weight = _weight_path(parameters.weights)
     source = project_path(parameters.input_file)
-    sample, known_rate, mapping = sample_context(parameters.input_file)
+    sample, known_rate, mapping = sample_context(parameters.input_file, task=task)
     sample_id = sample.name if sample else source.stem
     rate = parameters.sample_rate_hz
     if rate and known_rate and not np.isclose(rate, known_rate, rtol=1e-9, atol=0):

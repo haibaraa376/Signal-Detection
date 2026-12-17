@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from src.api import router
 from src.data import ROOT
 from src.records import initialize
+from src.workflow import recover_interrupted_tasks
 
 FRONTEND = ROOT / "frontend"
 PLOTLY_JS = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
@@ -18,6 +19,7 @@ PLOTLY_JS = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
 async def lifespan(app: FastAPI):
     """启动时确保任务记录库存在。"""
     initialize()
+    recover_interrupted_tasks()
     yield
 
 

@@ -5,7 +5,7 @@ from typing import Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from src.data import DATA, datasets, find_artifact, project_path, save_output, tool_run_path
+from src.data import DATA, datasets, find_artifact, project_path, save_output, task_upload_path, tool_run_path
 from src.detection_metrics import METRICS, evaluate_detections, references
 from src.protocol_analysis import analyze_capture
 from src.schemas import LogRecord, ToolInput, ToolOutput
@@ -125,11 +125,13 @@ TOOLS = {
 }
 
 
-def validate_tool_files(request, fields, uploaded_files=()):
+def validate_tool_files(request, fields, uploaded_files=(), *, task=None):
     """执行前检查文件白名单，静态文件不能借用模型目录或越界路径。"""
     static = {value for refs in datasets().values() for ref in refs
               for value in ref.model_dump(exclude={"name"}, exclude_none=True).values()}
     upload_dir = (tool_run_path(request.task_id) / "uploads").resolve()
+    task_refs = {value for ref in task.data
+                 for value in ref.model_dump(exclude={"name"}, exclude_none=True).values()} if task else set()
     for field in FILE_PARAMETERS.keys() & fields.keys():
         value = request.parameters.get(field)
         entries = value if field in ("labels", "predictions") and isinstance(value, list) else [value]
@@ -146,6 +148,8 @@ def validate_tool_files(request, fields, uploaded_files=()):
                 continue
             if (reference in uploaded_files and path.parent == upload_dir
                     and upload_dir.parent == tool_run_path(request.task_id)):
+                continue
+            if reference in task_refs and task_upload_path(task.task_id, reference):
                 continue
             published = find_artifact(reference)
             if published and published[1].kind in ARTIFACT_KINDS[field]:
@@ -176,7 +180,7 @@ def _response(request, started, status, result=None, files=(), error=None):
                       elapsed_ms=elapsed_ms, error=error, log=log)
 
 
-def run_tool(request: ToolInput, *, uploaded_files=()):
+def run_tool(request: ToolInput, *, uploaded_files=(), task=None):
     """校验、独立执行并保存统一结果，成功清单发布后文件才可复用。"""
     started = perf_counter()
     try:
@@ -197,11 +201,13 @@ def run_tool(request: ToolInput, *, uploaded_files=()):
             if tool is None:
                 raise ValueError("工具未注册。")
             params = tool.parameters.model_validate(request.parameters)
-            validate_tool_files(request, tool.parameters.model_fields, uploaded_files)
+            validate_tool_files(request, tool.parameters.model_fields, uploaded_files, task=task)
             if tool.handler is None:
                 output = _response(request, started, "未接入", error="参数检查通过，该工具尚未接入。")
             else:
-                result, files = tool.handler(params, directory / "outputs")
+                context = {"task": task} if request.tool_name in {
+                    "NumPy / SciPy", "YOLO11n", "Detection Metrics"} else {}
+                result, files = tool.handler(params, directory / "outputs", **context)
                 output = _response(request, started, "成功", result, files)
         except ValidationError as exc:
             output = _response(request, started, "失败", error=_failure_details(exc))

@@ -153,7 +153,16 @@ def _sample_geometry(metadata):
     return rate, geometry
 
 
-def sample_context(reference: str, seen=frozenset()):
+def task_upload_path(task_id, reference):
+    """解析已授权的任务附件，拒绝跨任务目录和符号链接越界。"""
+    if not re.fullmatch(r"T-[a-f0-9]{32}", task_id):
+        return None
+    directory = RESULTS.resolve() / task_id / "uploads"
+    path = project_path(reference).resolve()
+    return path if path.parent == directory and path.is_file() else None
+
+
+def sample_context(reference: str, seen=frozenset(), *, task=None):
     """按完整文件引用追溯原始样本，跨运行保留标签、采样率和成图信息。"""
     if reference in seen:
         return None, None, None
@@ -167,9 +176,10 @@ def sample_context(reference: str, seen=frozenset()):
                 if file.path in (sample.iq, sample.image):
                     return sample, *_sample_geometry(result)
         elif output.request.tool_name == "YOLO11n":
-            sample, _, _ = sample_context(result["input_file"], seen | {reference})
+            sample, _, _ = sample_context(result["input_file"], seen | {reference}, task=task)
             return sample, *_sample_geometry(result)
-    for group in datasets().values():
+    groups = [task.data, *datasets().values()] if task else datasets().values()
+    for group in groups:
         for sample in group:
             if reference not in (sample.iq, sample.image):
                 continue
@@ -177,7 +187,9 @@ def sample_context(reference: str, seen=frozenset()):
                 return sample, None, None
             path = project_path(sample.metadata).resolve()
             try:
-                metadata = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_relative_to(DATA.resolve()) else None
+                allowed = path.is_relative_to(DATA.resolve()) or (
+                    task and task_upload_path(task.task_id, sample.metadata))
+                metadata = json.loads(path.read_text(encoding="utf-8-sig")) if allowed else None
             except (OSError, ValueError):
                 metadata = None
             return sample, *_sample_geometry(metadata)
@@ -197,21 +209,23 @@ def store_upload(task_id, name, stream, index):
 
 
 def store_attachments(task_id, uploads):
-    """按文件主名合并导入的配套文件，重复类型保留为独立引用。"""
+    """按主名配对附件，同名同类型冲突时保留文件并取消该组自动配对。"""
     groups = {}
     for index, (filename, stream) in enumerate(uploads, 1):
         name = Path(filename)
         field = FILE_FIELDS.get(name.suffix.lower())
         if field is None:
             raise ValueError("文件类型不受支持。")
-        key = (name.stem, 0)
-        while field in groups.get(key, {}):
-            key = (key[0], key[1] + 1)
-        groups.setdefault(key, {})[field] = store_upload(task_id, filename, stream, index)
-    return [
-        DataReference(name=f"{name} ({index + 1})" if index else name, **paths)
-        for (name, index), paths in groups.items()
-    ]
+        groups.setdefault(name.stem, []).append((field, store_upload(task_id, filename, stream, index)))
+    samples = []
+    for name, entries in groups.items():
+        fields = dict(entries)
+        if len(fields) == len(entries):
+            samples.append(DataReference(name=name, **fields))
+        else:
+            samples.extend(DataReference(name=f"{name} ({index})", **{field: path})
+                           for index, (field, path) in enumerate(entries, 1))
+    return samples
 
 
 def save_output(task_id: str, output: BaseModel):
